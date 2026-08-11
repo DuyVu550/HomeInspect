@@ -1,0 +1,4 @@
+# Environment Variables Template
+.env
+.env.*
+!.env.example

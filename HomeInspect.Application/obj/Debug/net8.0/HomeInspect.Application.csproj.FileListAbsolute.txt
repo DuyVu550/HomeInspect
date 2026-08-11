@@ -1,0 +1,17 @@
+D:\HomeInspect\HomeInspect.Application\bin\Debug\net8.0\HomeInspect.Application.deps.json
+D:\HomeInspect\HomeInspect.Application\bin\Debug\net8.0\HomeInspect.Application.dll
+D:\HomeInspect\HomeInspect.Application\bin\Debug\net8.0\HomeInspect.Application.pdb
+D:\HomeInspect\HomeInspect.Application\bin\Debug\net8.0\HomeInspect.Contracts.dll
+D:\HomeInspect\HomeInspect.Application\bin\Debug\net8.0\HomeInspect.Domain.dll
+D:\HomeInspect\HomeInspect.Application\bin\Debug\net8.0\HomeInspect.Domain.pdb
+D:\HomeInspect\HomeInspect.Application\bin\Debug\net8.0\HomeInspect.Contracts.pdb
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.csproj.AssemblyReference.cache
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.GeneratedMSBuildEditorConfig.editorconfig
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.AssemblyInfoInputs.cache
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.AssemblyInfo.cs
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.csproj.CoreCompileInputs.cache
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInsp.0383730C.Up2Date
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.dll
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\refint\HomeInspect.Application.dll
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.pdb
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\ref\HomeInspect.Application.dll

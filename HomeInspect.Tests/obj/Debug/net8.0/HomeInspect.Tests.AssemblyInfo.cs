@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("HomeInspect.Tests")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+6d7e7b73331f5dd394bdeb0c0a73f7112253cfd9")]
 [assembly: System.Reflection.AssemblyProductAttribute("HomeInspect.Tests")]
 [assembly: System.Reflection.AssemblyTitleAttribute("HomeInspect.Tests")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

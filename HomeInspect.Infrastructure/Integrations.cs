@@ -133,7 +133,7 @@ public sealed class GeminiAnalyzer(HttpClient http, IConfiguration c) : IImageAn
         {
             new
             {
-                text = "Inspect these room images. Return JSON only: { findings:[{category,title,description,severity,recommendation,confidence}], summary }. Severity: Info, Low, Medium, High, Critical.",
+                text = "Inspect these room images. Return JSON only: { findings:[{category,issue_found,title,description,severity,action_required,estimated_cost_range,confidence}], summary }. Category: e.g. Tường / Trần / Sàn / Điện nước / Cửa / Thiết bị. Severity: Low, Medium, High. issue_found: short description of issue in Vietnamese. action_required: action needed in Vietnamese. estimated_cost_range: cost estimate range e.g. 500k - 2tr VNĐ.",
             },
         };
         foreach (var (s, t) in imgs)

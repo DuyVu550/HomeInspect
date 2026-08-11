@@ -78,7 +78,8 @@ public sealed class Worker(
                     new Finding
                     {
                         Category = finding.Category,
-                        Title = finding.Title,
+                        IssueFound = finding.IssueFound ?? finding.Title ?? "",
+                        Title = finding.Title ?? finding.IssueFound ?? "",
                         Description = finding.Description,
                         Severity = Enum.TryParse<FindingSeverity>(
                             finding.Severity,
@@ -87,7 +88,8 @@ public sealed class Worker(
                         )
                             ? severity
                             : FindingSeverity.Info,
-                        Recommendation = finding.Recommendation,
+                        ActionRequired = finding.ActionRequired,
+                        EstimatedCostRange = finding.EstimatedCostRange,
                         Confidence = Math.Clamp(finding.Confidence, 0, 1),
                     }
                 );

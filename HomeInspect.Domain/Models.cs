@@ -77,10 +77,12 @@ public sealed class Finding : Entity
     public Guid InspectionId { get; set; }
     public Inspection? Inspection { get; set; }
     public string Category { get; set; } = "";
+    public string IssueFound { get; set; } = "";
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
     public FindingSeverity Severity { get; set; }
-    public string Recommendation { get; set; } = "";
+    public string ActionRequired { get; set; } = "";
+    public string EstimatedCostRange { get; set; } = "";
     public double Confidence { get; set; }
 }
 

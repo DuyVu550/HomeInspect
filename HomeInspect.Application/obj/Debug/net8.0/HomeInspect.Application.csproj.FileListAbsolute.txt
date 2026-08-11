@@ -15,3 +15,4 @@ D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.
 D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\refint\HomeInspect.Application.dll
 D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.pdb
 D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\ref\HomeInspect.Application.dll
+D:\HomeInspect\HomeInspect.Application\obj\Debug\net8.0\HomeInspect.Application.sourcelink.json

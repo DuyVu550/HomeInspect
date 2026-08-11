@@ -105,3 +105,4 @@ D:\HomeInspect\HomeInspect.AnalysisWorker\obj\Debug\net8.0\refint\HomeInspect.An
 D:\HomeInspect\HomeInspect.AnalysisWorker\obj\Debug\net8.0\HomeInspect.AnalysisWorker.pdb
 D:\HomeInspect\HomeInspect.AnalysisWorker\obj\Debug\net8.0\HomeInspect.AnalysisWorker.genruntimeconfig.cache
 D:\HomeInspect\HomeInspect.AnalysisWorker\obj\Debug\net8.0\ref\HomeInspect.AnalysisWorker.dll
+D:\HomeInspect\HomeInspect.AnalysisWorker\obj\Debug\net8.0\HomeInspect.AnalysisWorker.sourcelink.json

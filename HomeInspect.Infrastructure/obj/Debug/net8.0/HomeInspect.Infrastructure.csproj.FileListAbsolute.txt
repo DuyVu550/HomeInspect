@@ -17,3 +17,4 @@ D:\HomeInspect\HomeInspect.Infrastructure\obj\Debug\net8.0\HomeInspect.Infrastru
 D:\HomeInspect\HomeInspect.Infrastructure\obj\Debug\net8.0\refint\HomeInspect.Infrastructure.dll
 D:\HomeInspect\HomeInspect.Infrastructure\obj\Debug\net8.0\HomeInspect.Infrastructure.pdb
 D:\HomeInspect\HomeInspect.Infrastructure\obj\Debug\net8.0\ref\HomeInspect.Infrastructure.dll
+D:\HomeInspect\HomeInspect.Infrastructure\obj\Debug\net8.0\HomeInspect.Infrastructure.sourcelink.json

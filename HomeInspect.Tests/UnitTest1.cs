@@ -35,5 +35,5 @@ public sealed class FindingGrouperTests
     }
 
     static FindingResponse F(string category, string severity) =>
-        new(Guid.NewGuid(), category, "title", "description", severity, "recommend", .8);
+        new(Guid.NewGuid(), category, "Tường bị nứt", "title", "description", severity, "Trát vữa", "500k - 2tr VNĐ", .8);
 }

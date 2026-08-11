@@ -208,10 +208,12 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
             i.Findings.Select(f => new FindingResponse(
                     f.Id,
                     f.Category,
+                    f.IssueFound,
                     f.Title,
                     f.Description,
                     f.Severity.ToString(),
-                    f.Recommendation,
+                    f.ActionRequired,
+                    f.EstimatedCostRange,
                     f.Confidence
                 ))
                 .ToList()

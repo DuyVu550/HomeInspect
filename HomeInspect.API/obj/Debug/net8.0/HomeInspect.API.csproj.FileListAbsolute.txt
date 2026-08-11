@@ -102,3 +102,4 @@ D:\HomeInspect\HomeInspect.API\obj\Debug\net8.0\refint\HomeInspect.API.dll
 D:\HomeInspect\HomeInspect.API\obj\Debug\net8.0\HomeInspect.API.pdb
 D:\HomeInspect\HomeInspect.API\obj\Debug\net8.0\HomeInspect.API.genruntimeconfig.cache
 D:\HomeInspect\HomeInspect.API\obj\Debug\net8.0\ref\HomeInspect.API.dll
+D:\HomeInspect\HomeInspect.API\obj\Debug\net8.0\HomeInspect.API.sourcelink.json

@@ -45,10 +45,12 @@ public sealed record InspectionResponse(
 public sealed record FindingResponse(
     Guid Id,
     string Category,
+    string IssueFound,
     string Title,
     string Description,
     string Severity,
-    string Recommendation,
+    string ActionRequired,
+    string EstimatedCostRange,
     double Confidence
 );
 
@@ -56,10 +58,12 @@ public sealed record AnalysisRequested(Guid InspectionId, DateTime RequestedAtUt
 
 public sealed record AnalysisFinding(
     string Category,
+    string IssueFound,
     string Title,
     string Description,
     string Severity,
-    string Recommendation,
+    string ActionRequired,
+    string EstimatedCostRange,
     double Confidence
 );
 

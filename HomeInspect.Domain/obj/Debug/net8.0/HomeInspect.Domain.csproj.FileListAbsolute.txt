@@ -9,3 +9,4 @@ D:\HomeInspect\HomeInspect.Domain\obj\Debug\net8.0\HomeInspect.Domain.dll
 D:\HomeInspect\HomeInspect.Domain\obj\Debug\net8.0\refint\HomeInspect.Domain.dll
 D:\HomeInspect\HomeInspect.Domain\obj\Debug\net8.0\HomeInspect.Domain.pdb
 D:\HomeInspect\HomeInspect.Domain\obj\Debug\net8.0\ref\HomeInspect.Domain.dll
+D:\HomeInspect\HomeInspect.Domain\obj\Debug\net8.0\HomeInspect.Domain.sourcelink.json

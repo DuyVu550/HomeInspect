@@ -108,3 +108,4 @@ D:\HomeInspect\HomeInspect.Tests\obj\Debug\net8.0\refint\HomeInspect.Tests.dll
 D:\HomeInspect\HomeInspect.Tests\obj\Debug\net8.0\HomeInspect.Tests.pdb
 D:\HomeInspect\HomeInspect.Tests\obj\Debug\net8.0\HomeInspect.Tests.genruntimeconfig.cache
 D:\HomeInspect\HomeInspect.Tests\obj\Debug\net8.0\ref\HomeInspect.Tests.dll
+D:\HomeInspect\HomeInspect.Tests\obj\Debug\net8.0\HomeInspect.Tests.sourcelink.json

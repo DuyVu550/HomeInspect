@@ -32,6 +32,8 @@ services:
       Jwt__Secret: ${JWT_SECRET:-development-secret-change-me-1234567890}
       Jwt__Issuer: HomeInspect
       Jwt__Audience: HomeInspect.Client
+      Gemini__ApiKey: ${GEMINI_API_KEY:-}
+    volumes: [uploads-data:/app/uploads]
     depends_on: [mysql, redis, kafka, minio]
   worker:
     build: {context: ., dockerfile: HomeInspect.AnalysisWorker/Dockerfile}
@@ -45,5 +47,6 @@ services:
       Minio__SecretKey: ${MINIO_SECRET_KEY:-minioadmin}
       Gemini__ApiKey: ${GEMINI_API_KEY:-}
       Jwt__Secret: ${JWT_SECRET:-development-secret-change-me-1234567890}
+    volumes: [uploads-data:/app/uploads]
     depends_on: [mysql, redis, kafka, minio]
-volumes: {mysql-data: {}, redis-data: {}, minio-data: {}}
+volumes: {mysql-data: {}, redis-data: {}, minio-data: {}, uploads-data: {}}

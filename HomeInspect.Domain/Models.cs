@@ -2,7 +2,7 @@ namespace HomeInspect.Domain;
 
 public abstract class Entity
 {
-    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid Id { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -100,5 +100,14 @@ public sealed class OutboxMessage : Entity
     public string Type { get; set; } = "";
     public string Payload { get; set; } = "";
     public DateTime? ProcessedAtUtc { get; set; }
+    public string? Error { get; set; }
+}
+
+public sealed class DeletionCleanup : Entity
+{
+    public Guid InspectionId { get; set; }
+    public string ObjectKeysJson { get; set; } = "[]";
+    public int Attempts { get; set; }
+    public DateTime? LastAttemptAtUtc { get; set; }
     public string? Error { get; set; }
 }

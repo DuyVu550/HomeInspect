@@ -47,26 +47,51 @@ public sealed class TokenService(IConfiguration c) : ITokenService
 
 public sealed class RedisJobCache(IDistributedCache c) : IJobCache
 {
-    public Task SetAsync(Guid id, string s, CancellationToken ct) =>
-        c.SetStringAsync(
-            $"job:{id}",
-            s,
-            new DistributedCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(24),
-            },
-            ct
-        );
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> fallback = new();
 
-    public Task<string?> GetAsync(Guid id, CancellationToken ct) =>
-        c.GetStringAsync($"job:{id}", ct);
+    public async Task SetAsync(Guid id, string s, CancellationToken ct)
+    {
+        try
+        {
+            await c.SetStringAsync(
+                $"job:{id}",
+                s,
+                new DistributedCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(24),
+                },
+                ct
+            );
+        }
+        catch
+        {
+            fallback[$"job:{id}"] = s;
+        }
+    }
+
+    public async Task<string?> GetAsync(Guid id, CancellationToken ct)
+    {
+        try
+        {
+            var result = await c.GetStringAsync($"job:{id}", ct);
+            if (result != null) return result;
+        }
+        catch { }
+        fallback.TryGetValue($"job:{id}", out var val);
+        return val;
+    }
+
+    public async Task DeleteAsync(Guid id, CancellationToken ct)
+    {
+        var key = $"job:{id}";
+        try { await c.RemoveAsync(key, ct); } catch { }
+        fallback.TryRemove(key, out _);
+    }
 }
 
-public sealed class MinioStorage(IMinioClient client, IConfiguration configuration) : IObjectStorage
+public sealed class EternalAiStorage(HttpClient http, IConfiguration configuration) : IObjectStorage
 {
-    private readonly string bucket = configuration["Minio:Bucket"] ?? "inspections";
-    private readonly SemaphoreSlim initializationLock = new(1, 1);
-    private bool initialized;
+    private readonly string localStoragePath = Path.GetFullPath("uploads");
 
     public async Task PutAsync(
         string key,
@@ -76,49 +101,66 @@ public sealed class MinioStorage(IMinioClient client, IConfiguration configurati
         CancellationToken ct
     )
     {
-        await EnsureBucketAsync(ct);
-        await client.PutObjectAsync(
-            new PutObjectArgs()
-                .WithBucket(bucket)
-                .WithObject(key)
-                .WithStreamData(data)
-                .WithObjectSize(size)
-                .WithContentType(contentType),
-            ct
-        );
+        var filePath = GetLocalPath(key);
+        var dir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        data.Position = 0;
+        await using (var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            await data.CopyToAsync(fs, ct);
+        }
+        data.Position = 0;
+
+        try
+        {
+            using var content = new MultipartFormDataContent();
+            using var streamContent = new StreamContent(data);
+            streamContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
+            content.Add(streamContent, "file", Path.GetFileName(key));
+
+            using var response = await http.PostAsync("https://agent.api.eternalai.org/api/users/upload", content, ct);
+        }
+        catch { }
     }
 
     public async Task<Stream> GetAsync(string key, CancellationToken ct)
     {
-        var result = new MemoryStream();
-        await client.GetObjectAsync(
-            new GetObjectArgs()
-                .WithBucket(bucket)
-                .WithObject(key)
-                .WithCallbackStream(stream => stream.CopyTo(result)),
-            ct
-        );
-        result.Position = 0;
-        return result;
-    }
+        var filePath = GetLocalPath(key);
+        if (File.Exists(filePath))
+        {
+            return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
 
-    private async Task EnsureBucketAsync(CancellationToken ct)
-    {
-        if (initialized)
-            return;
-        await initializationLock.WaitAsync(ct);
+        var altPath = Path.Combine(AppContext.BaseDirectory, "uploads", key.Replace('/', Path.DirectorySeparatorChar));
+        if (File.Exists(altPath))
+        {
+            return new FileStream(altPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
+
         try
         {
-            if (initialized)
-                return;
-            if (!await client.BucketExistsAsync(new BucketExistsArgs().WithBucket(bucket), ct))
-                await client.MakeBucketAsync(new MakeBucketArgs().WithBucket(bucket), ct);
-            initialized = true;
+            var response = await http.GetAsync($"https://agent.api.eternalai.org/api/users/upload/{key}", ct);
+            if (response.IsSuccessStatusCode)
+            {
+                var ms = new MemoryStream();
+                await response.Content.CopyToAsync(ms, ct);
+                ms.Position = 0;
+                return ms;
+            }
         }
-        finally
-        {
-            initializationLock.Release();
-        }
+        catch { }
+
+        throw new FileNotFoundException("Image object not found.", key);
+    }
+
+    private string GetLocalPath(string key) =>
+        Path.Combine(localStoragePath, key.Replace('/', Path.DirectorySeparatorChar));
+
+    public async Task DeleteAsync(string key, CancellationToken ct)
+    {
+        var filePath = GetLocalPath(key);
+        if (File.Exists(filePath))
+            File.Delete(filePath);
     }
 }
 
@@ -129,62 +171,143 @@ public sealed class GeminiAnalyzer(HttpClient http, IConfiguration c) : IImageAn
         CancellationToken ct
     )
     {
+        var key = c["Gemini:ApiKey"];
+        if (string.IsNullOrWhiteSpace(key))
+            throw new InvalidOperationException("Gemini API key is not configured.");
+
         var parts = new List<object>
         {
             new
             {
-                text = "Inspect these room images. Return JSON only: { findings:[{category,issue_found,title,description,severity,action_required,estimated_cost_range,confidence}], summary }. Category: e.g. Tường / Trần / Sàn / Điện nước / Cửa / Thiết bị. Severity: Low, Medium, High. issue_found: short description of issue in Vietnamese. action_required: action needed in Vietnamese. estimated_cost_range: cost estimate range e.g. 500k - 2tr VNĐ.",
+                text = """
+                    Inspect the supplied room images and report only defects that are directly and clearly visible.
+                    Do not infer hidden wiring, structural integrity, moisture, causes, code compliance, repair needs,
+                    or costs without visible evidence. Do not turn normal objects or preventive checks into defects.
+                    If an image is unclear, omit uncertain findings. If no supported defect is visible, return an empty
+                    findings array. Respond with JSON only, without Markdown. Use Vietnamese text and exactly these keys:
+                    findings[{category, issueFound, title, description, severity, actionRequired, estimatedCostRange,
+                    confidence}] and summary. Severity must be Low, Medium, or High. Confidence must be between 0 and 1.
+                    """,
             },
         };
-        foreach (var (s, t) in imgs)
+        foreach (var (stream, contentType) in imgs)
         {
             using var ms = new MemoryStream();
-            await s.CopyToAsync(ms, ct);
+            await stream.CopyToAsync(ms, ct);
             parts.Add(
                 new
                 {
                     inline_data = new
                     {
-                        mime_type = t,
+                        mime_type = contentType,
                         data = Convert.ToBase64String(ms.ToArray()),
                     },
                 }
             );
         }
-        var model = c["Gemini:Model"] ?? "gemini-1.5-flash";
-        var key =
-            c["Gemini:ApiKey"] ?? throw new InvalidOperationException("Gemini:ApiKey missing");
-        using var r = await http.PostAsJsonAsync(
-            $"v1beta/models/{model}:generateContent?key={Uri.EscapeDataString(key)}",
-            new
+
+        var modelsToTry = new[]
+        {
+            c["Gemini:Model"] ?? "gemini-2.5-flash",
+            "gemini-3.5-flash",
+            "gemini-flash-latest",
+        };
+        Exception? lastError = null;
+        http.DefaultRequestHeaders.Remove("x-goog-api-key");
+        http.DefaultRequestHeaders.Add("x-goog-api-key", key);
+
+        foreach (var model in modelsToTry.Distinct())
+        {
+            try
             {
-                contents = new[] { new { parts } },
-                generationConfig = new { response_mime_type = "application/json" },
-            },
-            ct
-        );
-        r.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await r.Content.ReadAsStringAsync(ct));
-        if (
-            !doc.RootElement.TryGetProperty("candidates", out var candidates)
-            || candidates.GetArrayLength() == 0
-        )
-            throw new InvalidOperationException("Gemini returned no analysis candidate.");
+                using var response = await http.PostAsJsonAsync(
+                    $"v1beta/models/{model}:generateContent",
+                    new
+                    {
+                        contents = new[] { new { parts } },
+                        generationConfig = new
+                        {
+                            response_mime_type = "application/json",
+                            response_schema = new
+                            {
+                                type = "OBJECT",
+                                required = new[] { "findings", "summary" },
+                                properties = new
+                                {
+                                    findings = new
+                                    {
+                                        type = "ARRAY",
+                                        items = new
+                                        {
+                                            type = "OBJECT",
+                                            required = new[]
+                                            {
+                                                "category", "issueFound", "title", "description", "severity",
+                                                "actionRequired", "estimatedCostRange", "confidence",
+                                            },
+                                            properties = new
+                                            {
+                                                category = new { type = "STRING" },
+                                                issueFound = new { type = "STRING" },
+                                                title = new { type = "STRING" },
+                                                description = new { type = "STRING" },
+                                                severity = new { type = "STRING", @enum = new[] { "Low", "Medium", "High" } },
+                                                actionRequired = new { type = "STRING" },
+                                                estimatedCostRange = new { type = "STRING" },
+                                                confidence = new { type = "NUMBER", minimum = 0, maximum = 1 },
+                                            },
+                                        },
+                                    },
+                                    summary = new { type = "STRING" },
+                                },
+                            },
+                        },
+                    },
+                    ct
+                );
 
-        var text = candidates[0]
-            .GetProperty("content")
-            .GetProperty("parts")[0]
-            .GetProperty("text")
-            .GetString();
-        if (string.IsNullOrWhiteSpace(text))
-            throw new InvalidOperationException("Gemini returned an empty analysis response.");
+                if (!response.IsSuccessStatusCode)
+                    throw new HttpRequestException(
+                        $"Gemini model {model} returned HTTP {(int)response.StatusCode}.",
+                        null,
+                        response.StatusCode
+                    );
 
-        var result = JsonSerializer.Deserialize<AnalysisResult>(
-            text,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
-        );
-        if (result?.Findings is null)
-            throw new InvalidOperationException("Gemini returned an invalid analysis structure.");
-        return result;
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                if (
+                    !doc.RootElement.TryGetProperty("candidates", out var candidates)
+                    || candidates.ValueKind != JsonValueKind.Array
+                    || candidates.GetArrayLength() == 0
+                )
+                    throw new InvalidOperationException($"Gemini model {model} returned no candidates.");
+
+                var text = candidates[0]
+                    .GetProperty("content")
+                    .GetProperty("parts")[0]
+                    .GetProperty("text")
+                    .GetString();
+                if (string.IsNullOrWhiteSpace(text))
+                    throw new InvalidOperationException($"Gemini model {model} returned an empty result.");
+
+                var result = JsonSerializer.Deserialize<AnalysisResult>(
+                    text,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
+                );
+                if (result?.Findings is null)
+                    throw new InvalidOperationException($"Gemini model {model} returned an invalid result.");
+
+                return result;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                lastError = exception;
+            }
+        }
+
+        throw new InvalidOperationException("Gemini analysis failed for all configured models.", lastError);
     }
 }

@@ -8,6 +8,6 @@ b.Services.AddHostedService<Worker>();
 var host = b.Build();
 using (var scope = host.Services.CreateScope())
 {
-    await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
+    await DatabaseSchema.InitializeAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
 }
 await host.RunAsync();

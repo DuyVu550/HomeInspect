@@ -25,12 +25,14 @@ public interface IObjectStorage
 {
     Task PutAsync(string key, Stream data, string contentType, long size, CancellationToken ct);
     Task<Stream> GetAsync(string key, CancellationToken ct);
+    Task DeleteAsync(string key, CancellationToken ct);
 }
 
 public interface IJobCache
 {
     Task SetAsync(Guid id, string status, CancellationToken ct);
     Task<string?> GetAsync(Guid id, CancellationToken ct);
+    Task DeleteAsync(Guid id, CancellationToken ct);
 }
 
 public interface IImageAnalyzer

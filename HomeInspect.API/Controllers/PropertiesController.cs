@@ -1,4 +1,6 @@
+using System.Data;
 using System.Security.Claims;
+using System.Text.Json;
 using HomeInspect.Contracts;
 using HomeInspect.Domain;
 using HomeInspect.Infrastructure;
@@ -78,4 +80,84 @@ public sealed class PropertiesController(AppDbContext db) : ControllerBase
             .RoomSet.Where(x => x.PropertyId == id && x.Property!.OwnerId == UserId)
             .Select(x => new RoomResponse(x.Id, x.PropertyId, x.Name, x.Notes))
             .ToListAsync(ct);
+
+    [HttpDelete("{propertyId:guid}")]
+    public async Task<IActionResult> Delete(Guid propertyId, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable,
+            ct
+        );
+        var property = await db
+            .PropertySet.Include(x => x.Rooms)
+            .ThenInclude(x => x.Inspections)
+            .ThenInclude(x => x.Images)
+            .SingleOrDefaultAsync(x => x.Id == propertyId && x.OwnerId == UserId, ct);
+        if (property is null)
+            return NotFound();
+
+        var inspections = property.Rooms.SelectMany(x => x.Inspections).ToList();
+        if (HasActiveInspection(inspections))
+            return Conflict(new { message = "Property has an inspection queued or processing." });
+
+        QueueCleanup(inspections);
+        db.PropertySet.Remove(property);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return NoContent();
+    }
+
+    [HttpDelete("{propertyId:guid}/rooms/{roomId:guid}")]
+    public async Task<IActionResult> DeleteRoom(
+        Guid propertyId,
+        Guid roomId,
+        CancellationToken ct
+    )
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable,
+            ct
+        );
+        var room = await db
+            .RoomSet.Include(x => x.Inspections)
+            .ThenInclude(x => x.Images)
+            .SingleOrDefaultAsync(
+                x =>
+                    x.Id == roomId
+                    && x.PropertyId == propertyId
+                    && x.Property!.OwnerId == UserId,
+                ct
+            );
+        if (room is null)
+            return NotFound();
+        if (HasActiveInspection(room.Inspections))
+            return Conflict(new { message = "Room has an inspection queued or processing." });
+
+        QueueCleanup(room.Inspections);
+        db.RoomSet.Remove(room);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return NoContent();
+    }
+
+    private static bool HasActiveInspection(IEnumerable<Inspection> inspections) =>
+        inspections.Any(x =>
+            x.Status is InspectionStatus.Queued or InspectionStatus.Processing
+        );
+
+    private void QueueCleanup(IEnumerable<Inspection> inspections)
+    {
+        foreach (var inspection in inspections)
+        {
+            db.DeletionCleanups.Add(
+                new DeletionCleanup
+                {
+                    InspectionId = inspection.Id,
+                    ObjectKeysJson = JsonSerializer.Serialize(
+                        inspection.Images.Select(x => x.ObjectKey).ToArray()
+                    ),
+                }
+            );
+        }
+    }
 }

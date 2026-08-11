@@ -12,6 +12,7 @@
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.0" />
     <PackageReference Include="FluentAssertions" Version="6.12.2" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.12" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
     <PackageReference Include="xunit" Version="2.5.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
@@ -24,6 +25,8 @@
   <ItemGroup>
     <ProjectReference Include="..\HomeInspect.Domain\HomeInspect.Domain.csproj" />
     <ProjectReference Include="..\HomeInspect.Application\HomeInspect.Application.csproj" />
+    <ProjectReference Include="..\HomeInspect.Infrastructure\HomeInspect.Infrastructure.csproj" />
+    <ProjectReference Include="..\HomeInspect.API\HomeInspect.API.csproj" />
   </ItemGroup>
 
 </Project>

@@ -75,17 +75,20 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
         foreach (var item in validated)
         {
             var key = $"{UserId}/{id}/{Guid.NewGuid()}{ExtensionFor(item.File.ContentType)}";
-            await using var stream = new MemoryStream(item.Bytes, writable: false);
-            await storage.PutAsync(key, stream, item.File.ContentType, stream.Length, ct);
-            inspection.Images.Add(
-                new InspectionImage
-                {
-                    ObjectKey = key,
-                    ContentType = item.File.ContentType,
-                    Sha256 = item.Hash,
-                    Size = stream.Length,
-                }
-            );
+            var size = item.Bytes.Length;
+            using (var stream = new MemoryStream(item.Bytes, writable: false))
+            {
+                await storage.PutAsync(key, stream, item.File.ContentType, size, ct);
+            }
+            var img = new InspectionImage
+            {
+                InspectionId = id,
+                ObjectKey = key,
+                ContentType = item.File.ContentType,
+                Sha256 = item.Hash,
+                Size = size,
+            };
+            db.Add(img);
         }
         await db.SaveChangesAsync(ct);
         return NoContent();
@@ -97,11 +100,13 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
         var inspection = await Owned(id).Include(x => x.Images).SingleOrDefaultAsync(ct);
         if (inspection is null)
             return NotFound();
-        if (inspection.Status != InspectionStatus.Draft)
-            return Conflict("Only draft inspections can be queued.");
+        if (inspection.Status is not (InspectionStatus.Draft or InspectionStatus.Failed))
+            return Conflict("Only draft or failed inspections can be queued.");
         if (inspection.Images.Count == 0)
             return BadRequest("Upload at least one image first.");
         inspection.Status = InspectionStatus.Queued;
+        inspection.Error = null;
+        inspection.CompletedAtUtc = null;
         db.Outbox.Add(
             new OutboxMessage
             {
@@ -126,6 +131,7 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
                 id,
                 status = await cache.GetAsync(id, ct)
                     ?? inspection.Status.ToString().ToLowerInvariant(),
+                error = inspection.Error,
             }
         );
     }
@@ -133,8 +139,19 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<InspectionResponse>> Get(Guid id, CancellationToken ct)
     {
-        var inspection = await Owned(id).Include(x => x.Findings).SingleOrDefaultAsync(ct);
+        var inspection = await Owned(id).Include(x => x.Findings).Include(x => x.Images).SingleOrDefaultAsync(ct);
         return inspection is null ? NotFound() : Map(inspection);
+    }
+
+    [HttpGet("{id:guid}/images/{imageId:guid}")]
+    public async Task<IActionResult> GetImage(Guid id, Guid imageId, CancellationToken ct)
+    {
+        var inspection = await Owned(id).Include(x => x.Images).SingleOrDefaultAsync(ct);
+        if (inspection is null) return NotFound();
+        var img = inspection.Images.FirstOrDefault(x => x.Id == imageId);
+        if (img is null) return NotFound();
+        var stream = await storage.GetAsync(img.ObjectKey, ct);
+        return File(stream, img.ContentType);
     }
 
     [HttpGet("{id:guid}/recommendations")]
@@ -143,7 +160,7 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
         CancellationToken ct
     )
     {
-        var inspection = await Owned(id).Include(x => x.Findings).SingleOrDefaultAsync(ct);
+        var inspection = await Owned(id).Include(x => x.Findings).Include(x => x.Images).SingleOrDefaultAsync(ct);
         return inspection is null ? NotFound() : Ok(FindingGrouper.Group(Map(inspection).Findings));
     }
 
@@ -215,6 +232,14 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
                     f.ActionRequired,
                     f.EstimatedCostRange,
                     f.Confidence
+                ))
+                .ToList(),
+            i.Images.Select(img => new InspectionImageResponse(
+                    img.Id,
+                    img.ObjectKey,
+                    img.ContentType,
+                    img.Size,
+                    $"/api/v1/inspections/{i.Id}/images/{img.Id}"
                 ))
                 .ToList()
         );

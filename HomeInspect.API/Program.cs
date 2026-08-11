@@ -9,6 +9,7 @@ var b = WebApplication.CreateBuilder(args);
 b.Configuration.AddEnvironmentVariables();
 b.Services.AddInfrastructure(b.Configuration);
 b.Services.AddHostedService<OutboxPublisher>();
+b.Services.AddHostedService<DeletionCleanupProcessor>();
 b.Services.AddControllers();
 b.Services.AddEndpointsApiExplorer();
 b.Services.AddSwaggerGen(o =>
@@ -61,7 +62,7 @@ b.Services.AddHealthChecks();
 var app = b.Build();
 using (var scope = app.Services.CreateScope())
 {
-    await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
+    await DatabaseSchema.InitializeAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
 }
 app.UseSwagger();
 app.UseSwaggerUI();

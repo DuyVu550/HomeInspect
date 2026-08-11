@@ -1,3 +1,0 @@
-﻿<Project>
-  <Import Project="..\build\HomeInspect.API.props" />
-</Project>

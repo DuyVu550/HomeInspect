@@ -98,6 +98,10 @@ public sealed class Worker(
             inspection.CompletedAtUtc = DateTime.UtcNow;
             await cache.SetAsync(id, "completed", ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception exception)
         {
             inspection.Status = InspectionStatus.Failed;

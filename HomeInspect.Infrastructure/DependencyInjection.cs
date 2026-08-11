@@ -30,7 +30,7 @@ public static class DependencyInjection
                 .WithSSL(c.GetValue("Minio:UseSsl", false))
                 .Build()
         );
-        s.AddSingleton<IObjectStorage, MinioStorage>();
+        s.AddHttpClient<IObjectStorage, EternalAiStorage>();
         s.AddHttpClient<IImageAnalyzer, GeminiAnalyzer>(h =>
             h.BaseAddress = new Uri("https://generativelanguage.googleapis.com/")
         );

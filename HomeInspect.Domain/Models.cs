@@ -56,6 +56,7 @@ public sealed class Inspection : Entity
     public Guid RoomId { get; set; }
     public Room? Room { get; set; }
     public InspectionStatus Status { get; set; }
+    public DateTime? ProcessingStartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
     public string? Error { get; set; }
     public List<InspectionImage> Images { get; set; } = [];
@@ -89,6 +90,7 @@ public sealed class Finding : Entity
 public sealed class RefreshToken : Entity
 {
     public Guid UserId { get; set; }
+    public Guid FamilyId { get; set; }
     public string TokenHash { get; set; } = "";
     public DateTime ExpiresAtUtc { get; set; }
     public DateTime? RevokedAtUtc { get; set; }
@@ -100,6 +102,11 @@ public sealed class OutboxMessage : Entity
     public string Type { get; set; } = "";
     public string Payload { get; set; } = "";
     public DateTime? ProcessedAtUtc { get; set; }
+    public DateTime NextAttemptAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? LeaseExpiresAtUtc { get; set; }
+    public Guid? LeaseId { get; set; }
+    public int Attempts { get; set; }
+    public DateTime? DeadLetteredAtUtc { get; set; }
     public string? Error { get; set; }
 }
 
@@ -107,7 +114,11 @@ public sealed class DeletionCleanup : Entity
 {
     public Guid InspectionId { get; set; }
     public string ObjectKeysJson { get; set; } = "[]";
+    public DateTime NextAttemptAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? LeaseExpiresAtUtc { get; set; }
+    public Guid? LeaseId { get; set; }
     public int Attempts { get; set; }
     public DateTime? LastAttemptAtUtc { get; set; }
+    public DateTime? DeadLetteredAtUtc { get; set; }
     public string? Error { get; set; }
 }

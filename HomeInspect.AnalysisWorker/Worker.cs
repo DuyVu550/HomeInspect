@@ -53,17 +53,22 @@ public sealed class Worker(
         var storage = scope.ServiceProvider.GetRequiredService<IObjectStorage>();
         var analyzer = scope.ServiceProvider.GetRequiredService<IImageAnalyzer>();
         var cache = scope.ServiceProvider.GetRequiredService<IJobCache>();
+        var claimed = await db
+            .InspectionSet.Where(x => x.Id == id && x.Status == InspectionStatus.Queued)
+            .ExecuteUpdateAsync(
+                updates => updates
+                    .SetProperty(x => x.Status, InspectionStatus.Processing)
+                    .SetProperty(x => x.ProcessingStartedAtUtc, DateTime.UtcNow)
+                    .SetProperty(x => x.Error, (string?)null),
+                ct
+            );
+        if (claimed == 0)
+            return;
+
         var inspection = await db
             .InspectionSet.Include(x => x.Images)
             .Include(x => x.Findings)
-            .SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (inspection is null || inspection.Status == InspectionStatus.Completed)
-            return;
-        if (inspection.Status is not (InspectionStatus.Queued or InspectionStatus.Processing))
-            return;
-        inspection.Status = InspectionStatus.Processing;
-        inspection.Error = null;
-        await db.SaveChangesAsync(ct);
+            .SingleAsync(x => x.Id == id, ct);
         await cache.SetAsync(id, "processing", ct);
         var streams = new List<(Stream Data, string ContentType)>();
         try
@@ -95,6 +100,7 @@ public sealed class Worker(
                 );
             }
             inspection.Status = InspectionStatus.Completed;
+            inspection.ProcessingStartedAtUtc = null;
             inspection.CompletedAtUtc = DateTime.UtcNow;
             await cache.SetAsync(id, "completed", ct);
         }
@@ -105,6 +111,7 @@ public sealed class Worker(
         catch (Exception exception)
         {
             inspection.Status = InspectionStatus.Failed;
+            inspection.ProcessingStartedAtUtc = null;
             inspection.Error = "Image analysis failed. Retry the inspection or contact support.";
             await cache.SetAsync(id, "failed", ct);
             logger.LogError(exception, "Analysis failed for inspection {InspectionId}", id);

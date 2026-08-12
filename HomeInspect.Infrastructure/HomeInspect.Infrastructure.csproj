@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\HomeInspect.Domain\HomeInspect.Domain.csproj" />
     <ProjectReference Include="..\HomeInspect.Application\HomeInspect.Application.csproj" />
   </ItemGroup>

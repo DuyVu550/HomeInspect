@@ -44,11 +44,55 @@ public sealed class GeminiAnalyzerTests
         var action = () => analyzer.AnalyzeAsync([Image()], default);
 
         await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*all configured models*");
-        handler.RequestCount.Should().Be(3);
+        handler.RequestCount.Should().Be(1);
     }
 
     [Fact]
-    public async Task Cancellation_is_propagated()
+    public async Task Transient_failure_retries_and_succeeds()
+    {
+        var attempts = 0;
+        var handler = new StubHandler((_, _) =>
+        {
+            attempts++;
+            return Task.FromResult(
+                attempts == 1
+                    ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                    : GeminiResponse("{\"findings\":[],\"summary\":\"Đã thử lại thành công.\"}")
+            );
+        });
+        var analyzer = CreateAnalyzer(handler, "test-key", maxAttempts: 2);
+
+        var result = await analyzer.AnalyzeAsync([Image()], default);
+
+        result.Summary.Should().Be("Đã thử lại thành công.");
+        handler.RequestCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Retry_after_is_honored_with_a_safe_cap()
+    {
+        var attempts = 0;
+        var handler = new StubHandler((_, _) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+                return Task.FromResult(response);
+            }
+            return Task.FromResult(GeminiResponse("{\"findings\":[],\"summary\":\"OK\"}"));
+        });
+        var analyzer = CreateAnalyzer(handler, "test-key", maxAttempts: 2);
+
+        var result = await analyzer.AnalyzeAsync([Image()], default);
+
+        result.Summary.Should().Be("OK");
+        handler.RequestCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Cancellation_is_propagated_without_retrying()
     {
         var handler = new StubHandler(async (_, ct) =>
         {
@@ -57,16 +101,34 @@ public sealed class GeminiAnalyzerTests
         });
         var analyzer = CreateAnalyzer(handler, "test-key");
         using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
+        cancellation.CancelAfter(TimeSpan.FromMilliseconds(25));
 
         var action = () => analyzer.AnalyzeAsync([Image()], cancellation.Token);
 
         await action.Should().ThrowAsync<OperationCanceledException>();
+        handler.RequestCount.Should().BeLessOrEqualTo(1);
     }
 
-    private static GeminiAnalyzer CreateAnalyzer(StubHandler handler, string? key)
+    [Fact]
+    public async Task Transient_failures_exhaust_attempts()
     {
-        var values = new Dictionary<string, string?> { ["Gemini:ApiKey"] = key, ["Gemini:Model"] = "test-model" };
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.GatewayTimeout));
+        var analyzer = CreateAnalyzer(handler, "test-key", maxAttempts: 2);
+
+        var action = () => analyzer.AnalyzeAsync([Image()], default);
+
+        await action.Should().ThrowAsync<TimeoutException>().WithMessage("*after 2 attempts*");
+        handler.RequestCount.Should().Be(2);
+    }
+
+    private static GeminiAnalyzer CreateAnalyzer(StubHandler handler, string? key, int maxAttempts = 3)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["Gemini:ApiKey"] = key,
+            ["Gemini:Model"] = "test-model",
+            ["Gemini:MaxAttempts"] = maxAttempts.ToString(),
+        };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
         return new GeminiAnalyzer(new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") }, configuration);
     }

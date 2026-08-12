@@ -9,6 +9,7 @@ using HomeInspect.Contracts;
 using HomeInspect.Domain;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Minio;
 using Minio.DataModel.Args;
@@ -45,10 +46,8 @@ public sealed class TokenService(IConfiguration c) : ITokenService
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t)));
 }
 
-public sealed class RedisJobCache(IDistributedCache c) : IJobCache
+public sealed class RedisJobCache(IDistributedCache c, ILogger<RedisJobCache> log) : IJobCache
 {
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> fallback = new();
-
     public async Task SetAsync(Guid id, string s, CancellationToken ct)
     {
         try
@@ -63,9 +62,9 @@ public sealed class RedisJobCache(IDistributedCache c) : IJobCache
                 ct
             );
         }
-        catch
+        catch (Exception exception)
         {
-            fallback[$"job:{id}"] = s;
+            log.LogWarning(exception, "Redis unavailable while caching inspection {InspectionId} status", id);
         }
     }
 
@@ -73,25 +72,33 @@ public sealed class RedisJobCache(IDistributedCache c) : IJobCache
     {
         try
         {
-            var result = await c.GetStringAsync($"job:{id}", ct);
-            if (result != null) return result;
+            return await c.GetStringAsync($"job:{id}", ct);
         }
-        catch { }
-        fallback.TryGetValue($"job:{id}", out var val);
-        return val;
+        catch (Exception exception)
+        {
+            log.LogWarning(exception, "Redis unavailable while reading inspection {InspectionId} status", id);
+            return null;
+        }
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken ct)
     {
-        var key = $"job:{id}";
-        try { await c.RemoveAsync(key, ct); } catch { }
-        fallback.TryRemove(key, out _);
+        try
+        {
+            await c.RemoveAsync($"job:{id}", ct);
+        }
+        catch (Exception exception)
+        {
+            log.LogWarning(exception, "Redis unavailable while deleting inspection {InspectionId} status", id);
+        }
     }
 }
 
-public sealed class EternalAiStorage(HttpClient http, IConfiguration configuration) : IObjectStorage
+public sealed class MinioObjectStorage(IMinioClient minio, IConfiguration configuration) : IObjectStorage
 {
-    private readonly string localStoragePath = Path.GetFullPath("uploads");
+    private readonly string bucket =
+        configuration["Minio:Bucket"]
+        ?? throw new InvalidOperationException("Minio:Bucket missing");
 
     public async Task PutAsync(
         string key,
@@ -101,67 +108,47 @@ public sealed class EternalAiStorage(HttpClient http, IConfiguration configurati
         CancellationToken ct
     )
     {
-        var filePath = GetLocalPath(key);
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        data.Position = 0;
-        await using (var fs = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            await data.CopyToAsync(fs, ct);
-        }
-        data.Position = 0;
+        if (!await minio.BucketExistsAsync(new BucketExistsArgs().WithBucket(bucket), ct))
+            await minio.MakeBucketAsync(new MakeBucketArgs().WithBucket(bucket), ct);
 
-        try
-        {
-            using var content = new MultipartFormDataContent();
-            using var streamContent = new StreamContent(data);
-            streamContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
-            content.Add(streamContent, "file", Path.GetFileName(key));
-
-            using var response = await http.PostAsync("https://agent.api.eternalai.org/api/users/upload", content, ct);
-        }
-        catch { }
+        await minio.PutObjectAsync(
+            new PutObjectArgs()
+                .WithBucket(bucket)
+                .WithObject(key)
+                .WithStreamData(data)
+                .WithObjectSize(size)
+                .WithContentType(contentType),
+            ct
+        );
     }
 
     public async Task<Stream> GetAsync(string key, CancellationToken ct)
     {
-        var filePath = GetLocalPath(key);
-        if (File.Exists(filePath))
-        {
-            return new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        }
-
-        var altPath = Path.Combine(AppContext.BaseDirectory, "uploads", key.Replace('/', Path.DirectorySeparatorChar));
-        if (File.Exists(altPath))
-        {
-            return new FileStream(altPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        }
-
+        var result = new MemoryStream();
         try
         {
-            var response = await http.GetAsync($"https://agent.api.eternalai.org/api/users/upload/{key}", ct);
-            if (response.IsSuccessStatusCode)
-            {
-                var ms = new MemoryStream();
-                await response.Content.CopyToAsync(ms, ct);
-                ms.Position = 0;
-                return ms;
-            }
+            await minio.GetObjectAsync(
+                new GetObjectArgs()
+                    .WithBucket(bucket)
+                    .WithObject(key)
+                    .WithCallbackStream(stream => stream.CopyTo(result)),
+                ct
+            );
+            result.Position = 0;
+            return result;
         }
-        catch { }
-
-        throw new FileNotFoundException("Image object not found.", key);
+        catch
+        {
+            await result.DisposeAsync();
+            throw;
+        }
     }
 
-    private string GetLocalPath(string key) =>
-        Path.Combine(localStoragePath, key.Replace('/', Path.DirectorySeparatorChar));
-
-    public async Task DeleteAsync(string key, CancellationToken ct)
-    {
-        var filePath = GetLocalPath(key);
-        if (File.Exists(filePath))
-            File.Delete(filePath);
-    }
+    public async Task DeleteAsync(string key, CancellationToken ct) =>
+        await minio.RemoveObjectAsync(
+            new RemoveObjectArgs().WithBucket(bucket).WithObject(key),
+            ct
+        );
 }
 
 public sealed class GeminiAnalyzer(HttpClient http, IConfiguration c) : IImageAnalyzer
@@ -206,22 +193,20 @@ public sealed class GeminiAnalyzer(HttpClient http, IConfiguration c) : IImageAn
             );
         }
 
-        var modelsToTry = new[]
-        {
-            c["Gemini:Model"] ?? "gemini-2.5-flash",
-            "gemini-3.5-flash",
-            "gemini-flash-latest",
-        };
+        var model = c["Gemini:Model"] ?? "gemini-2.5-flash";
+        var maxAttempts = Math.Clamp(c.GetValue("Gemini:MaxAttempts", 3), 1, 5);
         Exception? lastError = null;
-        http.DefaultRequestHeaders.Remove("x-goog-api-key");
-        http.DefaultRequestHeaders.Add("x-goog-api-key", key);
 
-        foreach (var model in modelsToTry.Distinct())
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             try
             {
-                using var response = await http.PostAsJsonAsync(
-                    $"v1beta/models/{model}:generateContent",
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Post,
+                    $"v1beta/models/{model}:generateContent"
+                );
+                request.Headers.Add("x-goog-api-key", key);
+                request.Content = JsonContent.Create(
                     new
                     {
                         contents = new[] { new { parts } },
@@ -262,16 +247,25 @@ public sealed class GeminiAnalyzer(HttpClient http, IConfiguration c) : IImageAn
                                 },
                             },
                         },
-                    },
-                    ct
+                    }
                 );
+                using var response = await http.SendAsync(request, ct);
 
                 if (!response.IsSuccessStatusCode)
-                    throw new HttpRequestException(
+                {
+                    var exception = new HttpRequestException(
                         $"Gemini model {model} returned HTTP {(int)response.StatusCode}.",
                         null,
                         response.StatusCode
                     );
+                    if (IsTransient(response.StatusCode) && attempt < maxAttempts)
+                    {
+                        lastError = exception;
+                        await Task.Delay(GetRetryDelay(attempt, response.Headers.RetryAfter), ct);
+                        continue;
+                    }
+                    throw exception;
+                }
 
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
                 if (
@@ -302,12 +296,55 @@ public sealed class GeminiAnalyzer(HttpClient http, IConfiguration c) : IImageAn
             {
                 throw;
             }
-            catch (Exception exception)
+            catch (HttpRequestException exception) when (IsTransient(exception.StatusCode))
             {
                 lastError = exception;
+                if (attempt < maxAttempts)
+                    await Task.Delay(GetRetryDelay(attempt, null), ct);
+            }
+            catch (HttpRequestException exception)
+            {
+                throw new InvalidOperationException(
+                    $"Gemini analysis failed for all configured models. Verify the API key, model, quota, and request payload.",
+                    exception
+                );
+            }
+            catch (TaskCanceledException exception) when (!ct.IsCancellationRequested && attempt < maxAttempts)
+            {
+                lastError = exception;
+                await Task.Delay(GetRetryDelay(attempt, null), ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new InvalidOperationException("Gemini returned an invalid analysis response.", exception);
             }
         }
 
-        throw new InvalidOperationException("Gemini analysis failed for all configured models.", lastError);
+        throw new TimeoutException(
+            $"Gemini did not complete after {maxAttempts} attempts. The inspection can be queued again.",
+            lastError
+        );
+    }
+
+    private static bool IsTransient(System.Net.HttpStatusCode? statusCode) =>
+        statusCode is System.Net.HttpStatusCode.RequestTimeout
+            or System.Net.HttpStatusCode.TooManyRequests
+            or System.Net.HttpStatusCode.InternalServerError
+            or System.Net.HttpStatusCode.BadGateway
+            or System.Net.HttpStatusCode.ServiceUnavailable
+            or System.Net.HttpStatusCode.GatewayTimeout;
+
+    private static TimeSpan GetRetryDelay(int attempt, System.Net.Http.Headers.RetryConditionHeaderValue? retryAfter)
+    {
+        var fallback = TimeSpan.FromSeconds(Math.Min(Math.Pow(2, attempt - 1), 4));
+        var requested = retryAfter?.Delta
+            ?? (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
+        return requested is { } delay && delay > TimeSpan.Zero
+            ? delay > TimeSpan.FromSeconds(30) ? TimeSpan.FromSeconds(30) : delay
+            : fallback;
     }
 }

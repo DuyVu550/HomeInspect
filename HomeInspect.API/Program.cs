@@ -1,6 +1,8 @@
 using System.Text;
+using System.Threading.RateLimiting;
 using HomeInspect.Infrastructure;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -43,6 +45,10 @@ b.Services.AddSwaggerGen(o =>
 });
 var secret =
     b.Configuration["Jwt:Secret"] ?? throw new InvalidOperationException("Jwt:Secret is required");
+var issuer = b.Configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("Jwt:Issuer is required");
+var audience = b.Configuration["Jwt:Audience"] ?? throw new InvalidOperationException("Jwt:Audience is required");
+if (Encoding.UTF8.GetByteCount(secret) < 32)
+    throw new InvalidOperationException("Jwt:Secret must contain at least 32 bytes.");
 b.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(o =>
         o.TokenValidationParameters = new TokenValidationParameters
@@ -51,25 +57,56 @@ b.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience = true,
             ValidateLifetime = true,
             ValidateIssuerSigningKey = true,
-            ValidIssuer = b.Configuration["Jwt:Issuer"],
-            ValidAudience = b.Configuration["Jwt:Audience"],
+            ValidIssuer = issuer,
+            ValidAudience = audience,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret)),
             ClockSkew = TimeSpan.FromSeconds(30),
         }
     );
 b.Services.AddAuthorization();
-b.Services.AddHealthChecks();
+b.Services.AddProblemDetails();
+b.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.AddFixedWindowLimiter("auth", options =>
+    {
+        options.PermitLimit = 10;
+        options.Window = TimeSpan.FromMinutes(1);
+        options.QueueLimit = 0;
+        options.AutoReplenishment = true;
+    });
+});
+b.Services.AddHealthChecks().AddCheck<ReadinessHealthCheck>("dependencies", tags: ["ready"]);
+b.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
 var app = b.Build();
 using (var scope = app.Services.CreateScope())
 {
     await DatabaseSchema.InitializeAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
 }
-app.UseSwagger();
-app.UseSwaggerUI();
+app.UseExceptionHandler();
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+    app.UseHttpsRedirection();
+}
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+app.Use(async (context, next) =>
+{
+    context.Response.Headers.Append("X-Content-Type-Options", "nosniff");
+    context.Response.Headers.Append("X-Frame-Options", "DENY");
+    context.Response.Headers.Append("Referrer-Policy", "no-referrer");
+    await next();
+});
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health/live", new() { Predicate = _ => false });
+app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Contains("ready") });
 app.Run();
 
 public partial class Program { }

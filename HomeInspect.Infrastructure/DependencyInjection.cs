@@ -20,20 +20,26 @@ public static class DependencyInjection
             o.Configuration = c.GetConnectionString("Redis") ?? "localhost:6379"
         );
         s.AddScoped<IJobCache, RedisJobCache>();
+        var minioEndpoint = c["Minio:Endpoint"]
+            ?? throw new InvalidOperationException("Minio:Endpoint missing");
+        var minioAccessKey = c["Minio:AccessKey"]
+            ?? throw new InvalidOperationException("Minio:AccessKey missing");
+        var minioSecretKey = c["Minio:SecretKey"]
+            ?? throw new InvalidOperationException("Minio:SecretKey missing");
+        _ = c["Minio:Bucket"] ?? throw new InvalidOperationException("Minio:Bucket missing");
         s.AddSingleton<IMinioClient>(_ =>
             new MinioClient()
-                .WithEndpoint(c["Minio:Endpoint"] ?? "localhost:9000")
-                .WithCredentials(
-                    c["Minio:AccessKey"] ?? "minioadmin",
-                    c["Minio:SecretKey"] ?? "minioadmin"
-                )
+                .WithEndpoint(minioEndpoint)
+                .WithCredentials(minioAccessKey, minioSecretKey)
                 .WithSSL(c.GetValue("Minio:UseSsl", false))
                 .Build()
         );
-        s.AddHttpClient<IObjectStorage, EternalAiStorage>();
+        s.AddScoped<IObjectStorage, MinioObjectStorage>();
         s.AddHttpClient<IImageAnalyzer, GeminiAnalyzer>(h =>
-            h.BaseAddress = new Uri("https://generativelanguage.googleapis.com/")
-        );
+        {
+            h.BaseAddress = new Uri("https://generativelanguage.googleapis.com/");
+            h.Timeout = TimeSpan.FromSeconds(c.GetValue("Gemini:TimeoutSeconds", 60));
+        });
         return s;
     }
 }

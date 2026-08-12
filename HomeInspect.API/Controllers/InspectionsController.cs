@@ -72,26 +72,44 @@ public sealed class InspectionsController(AppDbContext db, IObjectStorage storag
             validated.Add((file, result.Bytes!, result.Hash!));
         }
 
-        foreach (var item in validated)
+        var uploadedKeys = new List<string>();
+        try
         {
-            var key = $"{UserId}/{id}/{Guid.NewGuid()}{ExtensionFor(item.File.ContentType)}";
-            var size = item.Bytes.Length;
-            using (var stream = new MemoryStream(item.Bytes, writable: false))
+            foreach (var item in validated)
             {
-                await storage.PutAsync(key, stream, item.File.ContentType, size, ct);
+                var key = $"{UserId}/{id}/{Guid.NewGuid()}{ExtensionFor(item.File.ContentType)}";
+                var size = item.Bytes.Length;
+                using (var stream = new MemoryStream(item.Bytes, writable: false))
+                {
+                    await storage.PutAsync(key, stream, item.File.ContentType, size, ct);
+                }
+                uploadedKeys.Add(key);
+                db.Add(
+                    new InspectionImage
+                    {
+                        InspectionId = id,
+                        ObjectKey = key,
+                        ContentType = item.File.ContentType,
+                        Sha256 = item.Hash,
+                        Size = size,
+                    }
+                );
             }
-            var img = new InspectionImage
-            {
-                InspectionId = id,
-                ObjectKey = key,
-                ContentType = item.File.ContentType,
-                Sha256 = item.Hash,
-                Size = size,
-            };
-            db.Add(img);
+            await db.SaveChangesAsync(ct);
+            return NoContent();
         }
-        await db.SaveChangesAsync(ct);
-        return NoContent();
+        catch
+        {
+            foreach (var key in uploadedKeys)
+            {
+                try
+                {
+                    await storage.DeleteAsync(key, CancellationToken.None);
+                }
+                catch { }
+            }
+            throw;
+        }
     }
 
     [HttpPost("{id:guid}/analyze")]

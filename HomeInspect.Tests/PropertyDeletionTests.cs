@@ -223,6 +223,13 @@ public sealed class DeletionCleanupProcessorTests : IDisposable
         }
 
         storage.Fail = false;
+        using (var scope = services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var retained = await db.DeletionCleanups.SingleAsync();
+            retained.NextAttemptAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
         await processor.ProcessBatchAsync(default);
         await processor.ProcessBatchAsync(default);
 

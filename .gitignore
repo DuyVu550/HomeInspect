@@ -16,3 +16,8 @@ uploads/
 .env
 .env.*
 !.env.example
+
+# Temporary agent workspaces & graphify outputs
+.claude/
+graphify-out/
+

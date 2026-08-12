@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Confluent.Kafka;
 using HomeInspect.Application;
-using HomeInspect.Contracts;
 using HomeInspect.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -16,6 +15,10 @@ public sealed class DeletionCleanupProcessor(
     ILogger<DeletionCleanupProcessor> log
 ) : BackgroundService
 {
+    private const int BatchSize = 20;
+    private const int MaxAttempts = 10;
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(2);
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -28,9 +31,9 @@ public sealed class DeletionCleanupProcessor(
             {
                 break;
             }
-            catch (Exception e)
+            catch (Exception exception)
             {
-                log.LogError(e, "Deletion cleanup batch failed");
+                log.LogError(exception, "Deletion cleanup batch failed");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(5), ct);
@@ -43,10 +46,34 @@ public sealed class DeletionCleanupProcessor(
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var storage = scope.ServiceProvider.GetRequiredService<IObjectStorage>();
         var cache = scope.ServiceProvider.GetRequiredService<IJobCache>();
-        var batch = await db.DeletionCleanups.OrderBy(x => x.CreatedAtUtc).Take(20).ToListAsync(ct);
+        var now = DateTime.UtcNow;
+        var ids = await db.DeletionCleanups
+            .Where(x => x.DeadLetteredAtUtc == null
+                && x.NextAttemptAtUtc <= now
+                && (x.LeaseExpiresAtUtc == null || x.LeaseExpiresAtUtc <= now))
+            .OrderBy(x => x.NextAttemptAtUtc)
+            .Select(x => x.Id)
+            .Take(BatchSize)
+            .ToListAsync(ct);
+        var processed = 0;
 
-        foreach (var cleanup in batch)
+        foreach (var id in ids)
         {
+            var leaseId = Guid.NewGuid();
+            var leaseExpiresAtUtc = DateTime.UtcNow.Add(LeaseDuration);
+            var claimed = await db.DeletionCleanups
+                .Where(x => x.Id == id
+                    && x.DeadLetteredAtUtc == null
+                    && x.NextAttemptAtUtc <= DateTime.UtcNow
+                    && (x.LeaseExpiresAtUtc == null || x.LeaseExpiresAtUtc <= DateTime.UtcNow))
+                .ExecuteUpdateAsync(updates => updates
+                    .SetProperty(x => x.LeaseId, leaseId)
+                    .SetProperty(x => x.LeaseExpiresAtUtc, leaseExpiresAtUtc), ct);
+            if (claimed == 0)
+                continue;
+
+            var cleanup = await db.DeletionCleanups.SingleAsync(x => x.Id == id && x.LeaseId == leaseId, ct);
+            processed++;
             try
             {
                 var keys = JsonSerializer.Deserialize<string[]>(cleanup.ObjectKeysJson) ?? [];
@@ -54,23 +81,51 @@ public sealed class DeletionCleanupProcessor(
                     await storage.DeleteAsync(key, ct);
                 await cache.DeleteAsync(cleanup.InspectionId, ct);
                 db.DeletionCleanups.Remove(cleanup);
+                await db.SaveChangesAsync(ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }
-            catch (Exception e)
+            catch (Exception exception)
             {
-                cleanup.Attempts++;
-                cleanup.LastAttemptAtUtc = DateTime.UtcNow;
-                cleanup.Error = e.ToString();
-                log.LogWarning(e, "Deletion cleanup {CleanupId} failed; it will be retried", cleanup.Id);
+                await RecordFailureAsync(db, cleanup, exception, "Deletion cleanup", ct);
             }
         }
 
-        await db.SaveChangesAsync(ct);
-        return batch.Count;
+        return processed;
     }
+
+    private async Task RecordFailureAsync(
+        AppDbContext db,
+        DeletionCleanup cleanup,
+        Exception exception,
+        string operation,
+        CancellationToken ct
+    )
+    {
+        cleanup.Attempts++;
+        cleanup.LastAttemptAtUtc = DateTime.UtcNow;
+        cleanup.LeaseId = null;
+        cleanup.LeaseExpiresAtUtc = null;
+        cleanup.Error = Truncate(exception.Message);
+        if (cleanup.Attempts >= MaxAttempts)
+        {
+            cleanup.DeadLetteredAtUtc = DateTime.UtcNow;
+            log.LogError(exception, "{Operation} {CleanupId} exhausted retry attempts", operation, cleanup.Id);
+        }
+        else
+        {
+            cleanup.NextAttemptAtUtc = DateTime.UtcNow.Add(RetryDelay(cleanup.Attempts));
+            log.LogWarning(exception, "{Operation} {CleanupId} failed; retry {Attempt} is scheduled", operation, cleanup.Id, cleanup.Attempts);
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
+    internal static TimeSpan RetryDelay(int attempts) =>
+        TimeSpan.FromSeconds(Math.Min(Math.Pow(2, Math.Max(attempts - 1, 0)), 300));
+
+    internal static string Truncate(string value) => value[..Math.Min(value.Length, 1000)];
 }
 
 public sealed class OutboxPublisher(
@@ -79,144 +134,117 @@ public sealed class OutboxPublisher(
     ILogger<OutboxPublisher> log
 ) : BackgroundService
 {
+    private const int BatchSize = 20;
+    private const int MaxAttempts = 10;
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(2);
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        IProducer<Null, string>? producer = null;
+        using var producer = new ProducerBuilder<string, string>(
+            new ProducerConfig
+            {
+                BootstrapServers = config["Kafka:BootstrapServers"]
+                    ?? throw new InvalidOperationException("Kafka:BootstrapServers missing"),
+                MessageTimeoutMs = 5000,
+                EnableIdempotence = true,
+                Acks = Acks.All,
+            }
+        ).Build();
+
         try
         {
-            producer = new ProducerBuilder<Null, string>(
-                new ProducerConfig
+            while (!ct.IsCancellationRequested)
+            {
+                try
                 {
-                    BootstrapServers = config["Kafka:BootstrapServers"] ?? "localhost:9092",
-                    MessageTimeoutMs = 3000,
+                    await ProcessBatchAsync(producer, ct);
                 }
-            ).Build();
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    log.LogError(exception, "Outbox processing error");
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            }
         }
-        catch { }
-
-        while (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
         {
-            try
-            {
-                using var scope = scopes.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                var batch = await db
-                    .Outbox.Where(x => x.ProcessedAtUtc == null)
-                    .OrderBy(x => x.CreatedAtUtc)
-                    .Take(20)
-                    .ToListAsync(ct);
-
-                foreach (var m in batch)
-                {
-                    bool published = false;
-                    if (producer != null)
-                    {
-                        try
-                        {
-                            await producer.ProduceAsync(
-                                m.Type,
-                                new Message<Null, string> { Value = m.Payload },
-                                ct
-                            );
-                            published = true;
-                        }
-                        catch { }
-                    }
-
-                    if (!published && m.Type == "inspection.analysis.requested")
-                    {
-                        var req = JsonSerializer.Deserialize<AnalysisRequested>(m.Payload);
-                        if (req != null)
-                        {
-                            await ProcessAnalysisLocalAsync(scope.ServiceProvider, req.InspectionId, ct);
-                        }
-                    }
-
-                    m.ProcessedAtUtc = DateTime.UtcNow;
-                }
-
-                if (batch.Count > 0)
-                {
-                    await db.SaveChangesAsync(ct);
-                }
-            }
-            catch (Exception e)
-            {
-                log.LogError(e, "Outbox processing error");
-            }
-            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            producer.Flush(TimeSpan.FromSeconds(5));
         }
     }
 
-    private static async Task ProcessAnalysisLocalAsync(IServiceProvider sp, Guid id, CancellationToken ct)
+    private async Task ProcessBatchAsync(IProducer<string, string> producer, CancellationToken ct)
     {
-        var db = sp.GetRequiredService<AppDbContext>();
-        var storage = sp.GetRequiredService<IObjectStorage>();
-        var analyzer = sp.GetRequiredService<IImageAnalyzer>();
-        var cache = sp.GetRequiredService<IJobCache>();
-        var logger = sp.GetRequiredService<ILogger<OutboxPublisher>>();
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var now = DateTime.UtcNow;
+        var ids = await db.Outbox
+            .Where(x => x.ProcessedAtUtc == null
+                && x.DeadLetteredAtUtc == null
+                && x.NextAttemptAtUtc <= now
+                && (x.LeaseExpiresAtUtc == null || x.LeaseExpiresAtUtc <= now))
+            .OrderBy(x => x.NextAttemptAtUtc)
+            .Select(x => x.Id)
+            .Take(BatchSize)
+            .ToListAsync(ct);
 
-        var inspection = await db
-            .InspectionSet.Include(x => x.Images)
-            .Include(x => x.Findings)
-            .SingleOrDefaultAsync(x => x.Id == id, ct);
-
-        if (inspection is null)
-            return;
-        if (inspection.Status is not (InspectionStatus.Queued or InspectionStatus.Processing))
-            return;
-
-        inspection.Status = InspectionStatus.Processing;
-        inspection.Error = null;
-        await db.SaveChangesAsync(ct);
-        await cache.SetAsync(id, "processing", ct);
-
-        var streams = new List<(Stream Data, string ContentType)>();
-        try
+        foreach (var id in ids)
         {
-            foreach (var image in inspection.Images)
-                streams.Add((await storage.GetAsync(image.ObjectKey, ct), image.ContentType));
+            var leaseId = Guid.NewGuid();
+            var leaseExpiresAtUtc = DateTime.UtcNow.Add(LeaseDuration);
+            var claimed = await db.Outbox
+                .Where(x => x.Id == id
+                    && x.ProcessedAtUtc == null
+                    && x.DeadLetteredAtUtc == null
+                    && x.NextAttemptAtUtc <= DateTime.UtcNow
+                    && (x.LeaseExpiresAtUtc == null || x.LeaseExpiresAtUtc <= DateTime.UtcNow))
+                .ExecuteUpdateAsync(updates => updates
+                    .SetProperty(x => x.LeaseId, leaseId)
+                    .SetProperty(x => x.LeaseExpiresAtUtc, leaseExpiresAtUtc), ct);
+            if (claimed == 0)
+                continue;
 
-            var result = await analyzer.AnalyzeAsync(streams, ct);
-            inspection.Findings.Clear();
-            foreach (var finding in result.Findings)
+            var message = await db.Outbox.SingleAsync(x => x.Id == id && x.LeaseId == leaseId, ct);
+            try
             {
-                inspection.Findings.Add(
-                    new Finding
-                    {
-                        Category = finding.Category,
-                        IssueFound = finding.IssueFound ?? finding.Title ?? "",
-                        Title = finding.Title ?? finding.IssueFound ?? "",
-                        Description = finding.Description,
-                        Severity = Enum.TryParse<FindingSeverity>(finding.Severity, true, out var severity)
-                            ? severity
-                            : FindingSeverity.Info,
-                        ActionRequired = finding.ActionRequired,
-                        EstimatedCostRange = finding.EstimatedCostRange,
-                        Confidence = Math.Clamp(finding.Confidence, 0, 1),
-                    }
+                await producer.ProduceAsync(
+                    message.Type,
+                    new Message<string, string> { Key = message.Id.ToString(), Value = message.Payload },
+                    ct
                 );
+                message.ProcessedAtUtc = DateTime.UtcNow;
+                message.LeaseId = null;
+                message.LeaseExpiresAtUtc = null;
+                message.Error = null;
+                await db.SaveChangesAsync(ct);
             }
-            inspection.Status = InspectionStatus.Completed;
-            inspection.CompletedAtUtc = DateTime.UtcNow;
-            await cache.SetAsync(id, "completed", ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            inspection.Status = InspectionStatus.Failed;
-            inspection.Error = "Image analysis failed. Retry the inspection or contact support.";
-            await cache.SetAsync(id, "failed", ct);
-            logger.LogError(exception, "Local analysis failed for inspection {InspectionId}", id);
-        }
-        finally
-        {
-            foreach (var (stream, _) in streams)
-                await stream.DisposeAsync();
-            await db.SaveChangesAsync(ct);
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                message.Attempts++;
+                message.LeaseId = null;
+                message.LeaseExpiresAtUtc = null;
+                message.Error = DeletionCleanupProcessor.Truncate(exception.Message);
+                if (message.Attempts >= MaxAttempts)
+                {
+                    message.DeadLetteredAtUtc = DateTime.UtcNow;
+                    log.LogError(exception, "Outbox message {MessageId} exhausted retry attempts", message.Id);
+                }
+                else
+                {
+                    message.NextAttemptAtUtc = DateTime.UtcNow.Add(DeletionCleanupProcessor.RetryDelay(message.Attempts));
+                    log.LogWarning(exception, "Publishing outbox message {MessageId} failed; retry {Attempt} is scheduled", message.Id, message.Attempts);
+                }
+                await db.SaveChangesAsync(ct);
+            }
         }
     }
 }
